@@ -285,6 +285,50 @@ describe("relations > many-to-many > soft-deleted junction rows", () => {
             }),
         ))
 
+    it("should not run an extra query to find the soft-deleted related entities", () =>
+        Promise.all(
+            dataSources.map(async (dataSource) => {
+                const [a, b] = await saveCategories(dataSource, ["a", "b"])
+                const post = await dataSource.manager.save(Post, {
+                    title: "post",
+                    categories: [a, b],
+                })
+                await dataSource.manager.softDelete(Category, b.id)
+
+                const loaded = await dataSource.manager.findOneOrFail(Post, {
+                    where: { id: post.id },
+                    relations: { categories: true },
+                })
+                loaded.title = "renamed"
+
+                const queries: string[] = []
+                const logger = dataSource.logger
+                const spy = Object.create(logger)
+                spy.logQuery = (query: string, ...args: any[]) => {
+                    queries.push(query)
+                    return logger.logQuery(query, ...(args as [any, any]))
+                }
+                ;(dataSource as any).logger = spy
+                try {
+                    await dataSource.manager.save(Post, loaded)
+                } finally {
+                    ;(dataSource as any).logger = logger
+                }
+
+                expect(queries.length).to.be.greaterThan(0)
+                // the soft-deleted related entities are told apart by the query that loads the relation ids
+                expect(
+                    queries.filter((query) =>
+                        /deletedAt\W+IS NOT NULL/i.test(query),
+                    ),
+                ).to.eql([])
+                expect(await categoryNames(dataSource, post.id, true)).to.eql([
+                    "a",
+                    "b",
+                ])
+            }),
+        ))
+
     it("should keep the soft-deleted junction rows of every owner saved in the same call", () =>
         Promise.all(
             dataSources.map(async (dataSource) => {
