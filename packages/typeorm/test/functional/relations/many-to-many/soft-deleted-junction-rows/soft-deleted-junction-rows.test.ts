@@ -9,6 +9,7 @@ import type { DataSource } from "../../../../../src/data-source/DataSource"
 import { Category } from "./entity/Category"
 import { Post } from "./entity/Post"
 import { Tag } from "./entity/Tag"
+import { AfterQuerySubscriber } from "./subscriber/AfterQuerySubscriber"
 
 // https://github.com/typeorm/typeorm/issues/13152
 describe("relations > many-to-many > soft-deleted junction rows", () => {
@@ -16,6 +17,7 @@ describe("relations > many-to-many > soft-deleted junction rows", () => {
     before(async () => {
         dataSources = await createTestingConnections({
             entities: [__dirname + "/entity/*{.js,.ts}"],
+            subscribers: [AfterQuerySubscriber],
             disabledDrivers: ["spanner"],
         })
     })
@@ -288,6 +290,29 @@ describe("relations > many-to-many > soft-deleted junction rows", () => {
     it("should not run an extra query to find the soft-deleted related entities", () =>
         Promise.all(
             dataSources.map(async (dataSource) => {
+                const subscriber = dataSource
+                    .subscribers[0] as AfterQuerySubscriber
+                const countRenameQueries = async (postId: number) => {
+                    const loaded = await dataSource.manager.findOneOrFail(
+                        Post,
+                        {
+                            where: { id: postId },
+                            relations: { categories: true },
+                        },
+                    )
+                    loaded.title = "renamed"
+                    subscriber.clear()
+                    await dataSource.manager.save(Post, loaded)
+                    return subscriber.getCalledQueries().length
+                }
+
+                // without linked rows there is nothing to tell apart, so this save is the baseline
+                const unlinked = await dataSource.manager.save(Post, {
+                    title: "unlinked",
+                    categories: [],
+                })
+                const baselineQueries = await countRenameQueries(unlinked.id)
+
                 const [a, b] = await saveCategories(dataSource, ["a", "b"])
                 const post = await dataSource.manager.save(Post, {
                     title: "post",
@@ -295,33 +320,10 @@ describe("relations > many-to-many > soft-deleted junction rows", () => {
                 })
                 await dataSource.manager.softDelete(Category, b.id)
 
-                const loaded = await dataSource.manager.findOneOrFail(Post, {
-                    where: { id: post.id },
-                    relations: { categories: true },
-                })
-                loaded.title = "renamed"
-
-                const queries: string[] = []
-                const logger = dataSource.logger
-                const spy = Object.create(logger)
-                spy.logQuery = (query: string, ...args: any[]) => {
-                    queries.push(query)
-                    return logger.logQuery(query, ...(args as [any, any]))
-                }
-                ;(dataSource as any).logger = spy
-                try {
-                    await dataSource.manager.save(Post, loaded)
-                } finally {
-                    ;(dataSource as any).logger = logger
-                }
-
-                expect(queries.length).to.be.greaterThan(0)
-                // the soft-deleted related entities are told apart by the query that loads the relation ids
-                expect(
-                    queries.filter((query) =>
-                        /deletedAt\W+IS NOT NULL/i.test(query),
-                    ),
-                ).to.eql([])
+                expect(baselineQueries).to.be.greaterThan(0)
+                expect(await countRenameQueries(post.id)).to.equal(
+                    baselineQueries,
+                )
                 expect(await categoryNames(dataSource, post.id, true)).to.eql([
                     "a",
                     "b",
