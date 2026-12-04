@@ -1,5 +1,3 @@
-import type { ObjectLiteral } from "../../common/ObjectLiteral"
-
 /**
  * Alias of the column that holds the delete date of the related entity
  * in the raw results of a many-to-many relation id query.
@@ -28,8 +26,6 @@ export function markSoftDeletedRelationId(relationId: unknown): void {
  *
  * @param relationId
  */
-export function isSoftDeletedRelationId(
-    relationId: ObjectLiteral | undefined,
-): boolean {
-    return relationId !== undefined && softDeletedRelationIds.has(relationId)
+export function isSoftDeletedRelationId(relationId: unknown): boolean {
+    return softDeletedRelationIds.has(relationId as object)
 }

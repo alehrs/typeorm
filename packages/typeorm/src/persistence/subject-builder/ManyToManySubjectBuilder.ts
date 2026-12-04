@@ -102,10 +102,10 @@ export class ManyToManySubjectBuilder {
     ) {
         // load from db all relation ids of inverse entities that are "bind" to the subject's entity
         // this way we gonna check which relation ids are missing and which are new (e.g. inserted or removed)
-        let databaseRelatedEntityIds: ObjectLiteral[] = []
+        const databaseRelatedEntityIds: ObjectLiteral[] = []
 
-        // ids of the soft-deleted related entities, the caller can't see those entities (see #13152)
-        const softDeletedRelatedEntityIds = new Set<ObjectLiteral>()
+        // junction rows of soft-deleted related entities are never removed, the caller can't see those entities (see #13152)
+        const removableDatabaseRelatedEntityIds: ObjectLiteral[] = []
 
         // if subject don't have database entity it means all related entities in persisted subject are new and must be bind
         // and we don't need to remove something that is not exist
@@ -114,15 +114,13 @@ export class ManyToManySubjectBuilder {
                 subject.databaseEntity,
             )
             if (databaseRelatedEntityValue) {
-                databaseRelatedEntityIds = databaseRelatedEntityValue.map(
-                    (e: any) => {
-                        const relatedEntityId =
-                            relation.inverseEntityMetadata.getEntityIdMap(e)
-                        if (relatedEntityId && isSoftDeletedRelationId(e))
-                            softDeletedRelatedEntityIds.add(relatedEntityId)
-                        return relatedEntityId
-                    },
-                )
+                for (const e of databaseRelatedEntityValue) {
+                    const relatedEntityId =
+                        relation.inverseEntityMetadata.getEntityIdMap(e)!
+                    databaseRelatedEntityIds.push(relatedEntityId)
+                    if (!isSoftDeletedRelationId(e))
+                        removableDatabaseRelatedEntityIds.push(relatedEntityId)
+                }
             }
         }
 
@@ -244,12 +242,8 @@ export class ManyToManySubjectBuilder {
         })
 
         // now from all entities in the persisted entity find only those which aren't found in the db
-        const removedJunctionEntityIds = databaseRelatedEntityIds.filter(
-            (existRelationId) => {
-                // junction rows of soft-deleted related entities are kept
-                if (softDeletedRelatedEntityIds.has(existRelationId))
-                    return false
-
+        const removedJunctionEntityIds =
+            removableDatabaseRelatedEntityIds.filter((existRelationId) => {
                 return !changedInverseEntityRelationIds.find(
                     (changedRelationId) => {
                         return OrmUtils.compareIds(
@@ -258,8 +252,7 @@ export class ManyToManySubjectBuilder {
                         )
                     },
                 )
-            },
-        )
+            })
 
         // finally create a new junction remove operations for missing related entities
         removedJunctionEntityIds.forEach((removedEntityRelationId) => {
